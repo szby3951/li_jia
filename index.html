@@ -1,0 +1,1067 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gesture Singularity</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #000;
+      color: rgba(210, 230, 255, 0.9);
+      font-family: "Inter", "Microsoft YaHei", system-ui, sans-serif;
+    }
+    canvas { display: block; }
+    video {
+      position: fixed;
+      width: 1px;
+      height: 1px;
+      opacity: 0;
+      pointer-events: none;
+    }
+    #gate {
+      position: fixed;
+      inset: 0;
+      display: grid;
+      place-items: center;
+      background:
+        radial-gradient(circle at 50% 42%, rgba(48, 110, 190, 0.2), transparent 28%),
+        radial-gradient(circle at 50% 50%, rgba(5, 9, 24, 0.8), rgba(0, 0, 0, 0.98) 64%);
+      z-index: 4;
+      transition: opacity 800ms ease, visibility 800ms ease;
+    }
+    #gate.hidden {
+      opacity: 0;
+      visibility: hidden;
+    }
+    .panel {
+      width: min(520px, calc(100vw - 40px));
+      padding: 28px 28px 24px;
+      border: 1px solid rgba(150, 195, 255, 0.22);
+      background: rgba(4, 9, 22, 0.72);
+      box-shadow: 0 0 80px rgba(55, 120, 255, 0.16);
+      backdrop-filter: blur(14px);
+    }
+    .panel h1 {
+      font-size: 20px;
+      font-weight: 500;
+      letter-spacing: 0.12em;
+      margin-bottom: 12px;
+    }
+    .panel p {
+      color: rgba(210, 230, 255, 0.64);
+      line-height: 1.7;
+      font-size: 13px;
+      margin-bottom: 20px;
+    }
+    .panel button {
+      width: 100%;
+      height: 44px;
+      border: 0;
+      color: #dcecff;
+      cursor: pointer;
+      letter-spacing: 0.16em;
+      background: linear-gradient(90deg, rgba(40, 105, 210, 0.74), rgba(42, 190, 210, 0.58));
+      box-shadow: 0 0 26px rgba(80, 160, 255, 0.28);
+    }
+    #status {
+      position: fixed;
+      left: 22px;
+      bottom: 20px;
+      z-index: 3;
+      color: rgba(190, 220, 255, 0.56);
+      font-size: 11px;
+      letter-spacing: 0.18em;
+      text-transform: uppercase;
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+<video id="camera" playsinline></video>
+<div id="gate">
+  <div class="panel">
+    <h1>GESTURE SINGULARITY</h1>
+    <p>开启摄像头后，用单指、张掌、握拳、双指、五指稳定或 OK 手势操控宇宙粒子黑洞。</p>
+    <button id="startBtn">启动摄像头</button>
+  </div>
+</div>
+<div id="status">camera standby</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+<script>
+const MAX_ATTRACTORS = 5;
+const PARTICLE_COUNT = 15000;
+const STAR_COUNT_FAR = 7000;
+const STAR_COUNT_NEAR = 2400;
+
+const MODES = {
+  IDLE: 0,
+  FINGER: 1,
+  PALM: 2,
+  FIST: 3,
+  HEART: 4,
+  STAR: 5,
+  TEXT: 6,
+};
+
+const modeNames = ["cosmic idle", "finger gravity", "nebula burst", "singularity collapse", "heart field", "stellar seal", "cosmic message"];
+
+const palette = {
+  idleA: new THREE.Vector3(0.30, 0.52, 0.82),
+  idleB: new THREE.Vector3(0.025, 0.07, 0.20),
+  palmA: new THREE.Vector3(0.38, 0.70, 0.82),
+  palmB: new THREE.Vector3(0.035, 0.13, 0.24),
+  heartA: new THREE.Vector3(0.58, 0.16, 0.24),
+  heartB: new THREE.Vector3(0.12, 0.025, 0.045),
+  starA: new THREE.Vector3(0.78, 0.58, 0.26),
+  starB: new THREE.Vector3(0.18, 0.105, 0.025),
+  textA: new THREE.Vector3(0.86, 0.58, 0.68),
+  textB: new THREE.Vector3(0.24, 0.09, 0.15),
+};
+
+function clamp01(v) {
+  return Math.max(0, Math.min(1, v));
+}
+
+function smooth(current, target, factor) {
+  return current + (target - current) * factor;
+}
+
+function dist2(a, b) {
+  const dx = a.x - b.x;
+  const dy = a.y - b.y;
+  return Math.sqrt(dx * dx + dy * dy);
+}
+
+function easeInOutCubic(t) {
+  t = clamp01(t);
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
+
+function getResponsiveTextBounds() {
+  const aspect = window.innerWidth / Math.max(1, window.innerHeight);
+  const portrait = aspect < 0.75;
+  return {
+    width: portrait ? Math.max(42, Math.min(58, 86 * aspect)) : Math.min(128, Math.max(92, 74 * aspect)),
+    height: portrait ? 7.8 : 11.2,
+    z: portrait ? 21.5 : 20.5,
+  };
+}
+
+function fitTextFont(ctx, text, maxWidth, startSize) {
+  let size = startSize;
+  do {
+    ctx.font = `800 ${size}px "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", sans-serif`;
+    size -= 4;
+  } while (ctx.measureText(text).width > maxWidth && size > 52);
+  return size + 4;
+}
+
+function drawSpacedText(ctx, text, centerX, centerY, spacing) {
+  const chars = Array.from(text);
+  const widths = chars.map(ch => ctx.measureText(ch).width);
+  const total = widths.reduce((sum, w) => sum + w, 0) + spacing * (chars.length - 1);
+  let x = centerX - total / 2;
+  for (let i = 0; i < chars.length; i++) {
+    ctx.fillText(chars[i], x + widths[i] / 2, centerY);
+    x += widths[i] + spacing;
+  }
+}
+
+function sampleTextTargets(text, count) {
+  const bounds = getResponsiveTextBounds();
+  const canvas = document.createElement("canvas");
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  canvas.width = 2400;
+  canvas.height = 520;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = "#fff";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  const spacing = window.innerWidth < 720 ? 10 : 18;
+  fitTextFont(ctx, text, canvas.width - 280, window.innerWidth < 720 ? 176 : 210);
+  drawSpacedText(ctx, text, canvas.width / 2, canvas.height / 2 + 10, spacing);
+
+  const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+  const pts = [];
+  let minX = canvas.width;
+  let maxX = 0;
+  let minY = canvas.height;
+  let maxY = 0;
+
+  for (let y = 0; y < canvas.height; y += 5) {
+    for (let x = 0; x < canvas.width; x += 5) {
+      const a = pixels[(y * canvas.width + x) * 4 + 3];
+      if (a > 82) {
+        pts.push({ x, y, a });
+        minX = Math.min(minX, x);
+        maxX = Math.max(maxX, x);
+        minY = Math.min(minY, y);
+        maxY = Math.max(maxY, y);
+      }
+    }
+  }
+
+  const scale = Math.min(bounds.width / Math.max(1, maxX - minX), bounds.height / Math.max(1, maxY - minY));
+  const out = new Float32Array(count * 3);
+  const sorted = pts.sort((a, b) => (a.x - b.x) || (a.y - b.y));
+  for (let i = 0; i < count; i++) {
+    const p = sorted[Math.floor((i / count) * sorted.length + Math.random() * 3) % sorted.length];
+    const jitter = 0.28;
+    out[i * 3] = (p.x - (minX + maxX) * 0.5) * scale;
+    out[i * 3 + 1] = 1.2 - (p.y - (minY + maxY) * 0.5) * scale;
+    out[i * 3] += (Math.random() - 0.5) * jitter;
+    out[i * 3 + 1] += (Math.random() - 0.5) * jitter * 0.55;
+    out[i * 3 + 2] = bounds.z + (Math.random() - 0.5) * 1.15;
+  }
+  return out;
+}
+
+function createShapeTargets(count) {
+  const heart = new Float32Array(count * 3);
+  const star = new Float32Array(count * 3);
+  const text = sampleTextTargets("利佳同学天天开心", count);
+
+  for (let i = 0; i < count; i++) {
+    const t = (i / count) * Math.PI * 2;
+    const h = Math.random();
+    const heartT = t + (Math.random() - 0.5) * 0.08;
+    const hx = 16 * Math.pow(Math.sin(heartT), 3);
+    const hy = 13 * Math.cos(heartT) - 5 * Math.cos(2 * heartT) - 2 * Math.cos(3 * heartT) - Math.cos(4 * heartT);
+    const heartScale = 0.95 * (0.72 + h * 0.32);
+    heart[i * 3] = hx * heartScale;
+    heart[i * 3 + 1] = (hy - 1.5) * heartScale * 0.78;
+    heart[i * 3 + 2] = 17 + (Math.random() - 0.5) * 2.2;
+
+    const points = 5;
+    const seg = Math.floor((i / count) * points * 2);
+    const local = ((i / count) * points * 2) % 1;
+    const a0 = -Math.PI / 2 + seg * Math.PI / points;
+    const a1 = -Math.PI / 2 + (seg + 1) * Math.PI / points;
+    const r0 = seg % 2 === 0 ? 18 : 7.2;
+    const r1 = (seg + 1) % 2 === 0 ? 18 : 7.2;
+    const sx = THREE.MathUtils.lerp(Math.cos(a0) * r0, Math.cos(a1) * r1, local);
+    const sy = THREE.MathUtils.lerp(Math.sin(a0) * r0, Math.sin(a1) * r1, local);
+    const jitter = 0.85 + Math.random() * 0.2;
+    star[i * 3] = sx * jitter;
+    star[i * 3 + 1] = sy * jitter;
+    star[i * 3 + 2] = 17 + (Math.random() - 0.5) * 2.4;
+  }
+
+  return { heart, star, text };
+}
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 0.86;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x00000a);
+
+const camera = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.1, 5000);
+camera.position.set(0, 28, 152);
+camera.lookAt(0, 0, 0);
+
+let updateResponsiveTextTargets = () => {};
+window.addEventListener("resize", () => {
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  updateResponsiveTextTargets();
+});
+
+function createStarField(count, spread, sizeMin, sizeMax, colorHex) {
+  const geo = new THREE.BufferGeometry();
+  const pos = new Float32Array(count * 3);
+  const sizes = new Float32Array(count);
+  const phases = new Float32Array(count);
+
+  for (let i = 0; i < count; i++) {
+    const theta = Math.random() * Math.PI * 2;
+    const phi = Math.acos(2 * Math.random() - 1);
+    const r = spread * (0.45 + Math.random() * 0.55);
+    pos[i * 3] = r * Math.sin(phi) * Math.cos(theta);
+    pos[i * 3 + 1] = r * Math.sin(phi) * Math.sin(theta);
+    pos[i * 3 + 2] = r * Math.cos(phi);
+    sizes[i] = sizeMin + Math.random() * (sizeMax - sizeMin);
+    phases[i] = Math.random() * Math.PI * 2;
+  }
+
+  geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute("aSize", new THREE.BufferAttribute(sizes, 1));
+  geo.setAttribute("aPhase", new THREE.BufferAttribute(phases, 1));
+
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uColor: { value: new THREE.Color(colorHex) },
+    },
+    vertexShader: `
+      attribute float aSize;
+      attribute float aPhase;
+      uniform float uTime;
+      varying float vFlicker;
+      void main() {
+        vFlicker = 0.68 + 0.32 * sin(uTime * 1.1 + aPhase);
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        gl_PointSize = aSize * vFlicker * (310.0 / -mv.z);
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uColor;
+      varying float vFlicker;
+      void main() {
+        float d = length(gl_PointCoord - 0.5) * 2.0;
+        float a = pow(1.0 - smoothstep(0.0, 1.0, d), 2.2);
+        gl_FragColor = vec4(uColor * vFlicker, a);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+
+  return { mesh: new THREE.Points(geo, mat), mat };
+}
+
+const stars1 = createStarField(STAR_COUNT_FAR, 2200, 0.45, 1.55, 0x9dbdff);
+const stars2 = createStarField(STAR_COUNT_NEAR, 880, 0.75, 2.25, 0xddeeff);
+scene.add(stars1.mesh, stars2.mesh);
+
+const bhMat = new THREE.ShaderMaterial({
+  uniforms: {
+    uTime: { value: 0 },
+    uPulse: { value: 0 },
+  },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: `
+    varying vec2 vUv;
+    uniform float uTime;
+    uniform float uPulse;
+    void main() {
+      vec2 c = vUv - 0.5;
+      float r = length(c) * 2.0;
+      float core = exp(-r * r * 8.0) * uPulse * 0.18;
+      float ring = exp(-pow(r - 0.74, 2.0) * 72.0) * (0.08 + uPulse * 0.24);
+      float edge = smoothstep(0.82, 1.0, r) * (0.14 + uPulse * 0.18);
+      vec3 col = vec3(0.015, 0.035, 0.09) * edge;
+      col += vec3(0.10, 0.34, 0.68) * ring;
+      col += vec3(0.42, 0.55, 0.74) * core;
+      float alpha = 1.0 - smoothstep(0.92, 1.0, r);
+      gl_FragColor = vec4(col, alpha + core * 0.22);
+    }
+  `,
+  transparent: true,
+  depthWrite: false,
+  side: THREE.DoubleSide,
+});
+const blackHole = new THREE.Mesh(new THREE.CircleGeometry(18, 160), bhMat);
+scene.add(blackHole);
+
+function createAccretionRing(opts) {
+  const { count, rMin, rMax, thickness, speedBase, speedVar, colorInner, colorOuter, sizeBase, noiseAmp } = opts;
+  const geo = new THREE.BufferGeometry();
+  const pos = new Float32Array(count * 3);
+  const vel = new Float32Array(count);
+  const radius = new Float32Array(count);
+  const angle = new Float32Array(count);
+  const noiseO = new Float32Array(count);
+  const sizes = new Float32Array(count);
+  const life = new Float32Array(count);
+  const zOff = new Float32Array(count);
+
+  for (let i = 0; i < count; i++) {
+    const t = Math.random();
+    radius[i] = rMin + t * (rMax - rMin);
+    angle[i] = Math.random() * Math.PI * 2;
+    vel[i] = (speedBase + Math.random() * speedVar) / (radius[i] * 0.3);
+    noiseO[i] = Math.random() * 1000;
+    sizes[i] = sizeBase * (0.5 + Math.random() * 0.5) * (1 - t * 0.5);
+    life[i] = t;
+    zOff[i] = (Math.random() - 0.5) * thickness;
+  }
+
+  geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute("aVel", new THREE.BufferAttribute(vel, 1));
+  geo.setAttribute("aRadius", new THREE.BufferAttribute(radius, 1));
+  geo.setAttribute("aAngle", new THREE.BufferAttribute(angle, 1));
+  geo.setAttribute("aNoiseO", new THREE.BufferAttribute(noiseO, 1));
+  geo.setAttribute("aSize", new THREE.BufferAttribute(sizes, 1));
+  geo.setAttribute("aLife", new THREE.BufferAttribute(life, 1));
+  geo.setAttribute("aZOff", new THREE.BufferAttribute(zOff, 1));
+
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uColorIn: { value: new THREE.Color(colorInner) },
+      uColorOut: { value: new THREE.Color(colorOuter) },
+      uNoiseAmp: { value: noiseAmp },
+      uPulse: { value: 0 },
+    },
+    vertexShader: `
+      attribute float aVel;
+      attribute float aRadius;
+      attribute float aAngle;
+      attribute float aNoiseO;
+      attribute float aSize;
+      attribute float aLife;
+      attribute float aZOff;
+      uniform float uTime;
+      uniform float uNoiseAmp;
+      uniform float uPulse;
+      varying float vLife;
+      varying float vAlpha;
+      float hash(float n) { return fract(sin(n) * 43758.5453); }
+      float noise(float x) {
+        float i = floor(x);
+        float f = fract(x);
+        float u = f * f * (3.0 - 2.0 * f);
+        return mix(hash(i), hash(i + 1.0), u);
+      }
+      void main() {
+        float speed = aVel * (1.0 + 2.0 / (aRadius * 0.2)) * (1.0 + uPulse * 0.22);
+        float theta = aAngle + uTime * speed;
+        float nVal = noise(aNoiseO + uTime * 0.16) * 2.0 - 1.0;
+        float ripple = sin(aRadius * 0.34 - uTime * 7.0 + aNoiseO) * uPulse * 2.4;
+        float rPerturb = aRadius + nVal * uNoiseAmp + ripple;
+        vec3 p = vec3(
+          rPerturb * cos(theta),
+          rPerturb * sin(theta) * 0.32,
+          aZOff + sin(theta * 2.0 + uTime * 0.3) * aRadius * 0.015
+        );
+        vLife = aLife;
+        vAlpha = (1.0 - aLife * 0.7) * (0.58 + 0.42 * noise(aNoiseO + uTime * 0.4)) * (1.0 + uPulse * 0.35);
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        gl_PointSize = aSize * (285.0 / -mv.z);
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uColorIn;
+      uniform vec3 uColorOut;
+      uniform float uPulse;
+      varying float vLife;
+      varying float vAlpha;
+      void main() {
+        float d = length(gl_PointCoord - 0.5) * 2.0;
+        float a = pow(1.0 - smoothstep(0.0, 1.0, d), 1.6);
+        vec3 col = mix(uColorIn, uColorOut, vLife);
+        col += (1.0 - vLife) * 0.36 * uColorIn;
+        col += vec3(0.16, 0.38, 0.70) * uPulse * 0.10;
+        gl_FragColor = vec4(col, a * vAlpha * 0.82);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+
+  return { mesh: new THREE.Points(geo, mat), mat };
+}
+
+const ring1 = createAccretionRing({
+  count: 15000, rMin: 19, rMax: 34, thickness: 1.2,
+  speedBase: 3.5, speedVar: 1.5,
+  colorInner: 0xffd080, colorOuter: 0x88aaff,
+  sizeBase: 2.0, noiseAmp: 1.8,
+});
+const ring2 = createAccretionRing({
+  count: 22000, rMin: 32, rMax: 70, thickness: 3.5,
+  speedBase: 1.8, speedVar: 0.8,
+  colorInner: 0x99ddff, colorOuter: 0x1133aa,
+  sizeBase: 1.65, noiseAmp: 3.5,
+});
+const ring3 = createAccretionRing({
+  count: 16000, rMin: 65, rMax: 130, thickness: 8,
+  speedBase: 0.6, speedVar: 0.4,
+  colorInner: 0x224488, colorOuter: 0x08122c,
+  sizeBase: 1.25, noiseAmp: 7,
+});
+scene.add(ring1.mesh, ring2.mesh, ring3.mesh);
+
+function createGestureParticles() {
+  const geo = new THREE.BufferGeometry();
+  const base = new Float32Array(PARTICLE_COUNT * 3);
+  const seed = new Float32Array(PARTICLE_COUNT);
+  const size = new Float32Array(PARTICLE_COUNT);
+  const orbit = new Float32Array(PARTICLE_COUNT);
+  const shapeTargets = createShapeTargets(PARTICLE_COUNT);
+
+  for (let i = 0; i < PARTICLE_COUNT; i++) {
+    const radius = 20 + Math.pow(Math.random(), 0.65) * 105;
+    const angle = Math.random() * Math.PI * 2;
+    base[i * 3] = Math.cos(angle) * radius;
+    base[i * 3 + 1] = Math.sin(angle) * radius * 0.33;
+    base[i * 3 + 2] = (Math.random() - 0.5) * (4 + Math.random() * 14);
+    seed[i] = Math.random();
+    size[i] = 0.9 + Math.random() * 2.2;
+    orbit[i] = radius;
+  }
+
+  geo.setAttribute("position", new THREE.BufferAttribute(base, 3));
+  geo.setAttribute("aBase", new THREE.BufferAttribute(base, 3));
+  geo.setAttribute("aSeed", new THREE.BufferAttribute(seed, 1));
+  geo.setAttribute("aSize", new THREE.BufferAttribute(size, 1));
+  geo.setAttribute("aOrbit", new THREE.BufferAttribute(orbit, 1));
+  geo.setAttribute("aHeart", new THREE.BufferAttribute(shapeTargets.heart, 3));
+  geo.setAttribute("aStar", new THREE.BufferAttribute(shapeTargets.star, 3));
+  geo.setAttribute("aText", new THREE.BufferAttribute(shapeTargets.text, 3));
+
+  const uniforms = {
+    uTime: { value: 0 },
+    uMode: { value: MODES.IDLE },
+    uShapeBlend: { value: 0 },
+    uPulse: { value: 0 },
+    uAttractorCount: { value: 0 },
+    uAttractors: { value: Array.from({ length: MAX_ATTRACTORS }, () => new THREE.Vector3()) },
+    uColorA: { value: palette.idleA.clone() },
+    uColorB: { value: palette.idleB.clone() },
+    uTrail: { value: 0 },
+    uGestureEnergy: { value: 0 },
+  };
+
+  const vertexShader = `
+    #define MAX_ATTRACTORS 5
+    attribute vec3 aBase;
+    attribute vec3 aHeart;
+    attribute vec3 aStar;
+    attribute vec3 aText;
+    attribute float aSeed;
+    attribute float aSize;
+    attribute float aOrbit;
+    uniform float uTime;
+    uniform int uMode;
+    uniform float uShapeBlend;
+    uniform float uPulse;
+    uniform float uAttractorCount;
+    uniform vec3 uAttractors[MAX_ATTRACTORS];
+    uniform float uTrail;
+    uniform float uGestureEnergy;
+    varying float vAlpha;
+    varying float vCore;
+    varying float vSeed;
+      varying float vEnergy;
+      varying float vDepthFade;
+
+    float ease(float t) {
+      t = clamp(t, 0.0, 1.0);
+      return t * t * (3.0 - 2.0 * t);
+    }
+
+    mat2 rot(float a) {
+      float s = sin(a);
+      float c = cos(a);
+      return mat2(c, -s, s, c);
+    }
+
+    void main() {
+      float baseAngle = atan(aBase.y / 0.33, aBase.x);
+      float speed = 0.18 + 18.0 / (aOrbit + 18.0);
+      float theta = baseAngle + uTime * speed + aSeed * 1.7;
+      float wave = sin(uTime * 0.74 + aSeed * 36.0) * 1.2;
+      vec3 pos = vec3(
+        cos(theta) * (aOrbit + wave),
+        sin(theta) * (aOrbit + wave) * 0.33,
+        aBase.z + sin(theta * 2.0 + uTime * 0.55) * 1.7
+      );
+
+      float gestureInfluence = 0.0;
+      for (int i = 0; i < MAX_ATTRACTORS; i++) {
+        if (float(i) < uAttractorCount) {
+          vec3 a = uAttractors[i];
+          vec2 delta = a.xy - pos.xy;
+          float dist = length(delta) + 0.001;
+          float influence = exp(-dist * dist / 1450.0);
+          vec2 dir = delta / dist;
+          vec2 swirl = vec2(-dir.y, dir.x);
+          pos.xy += dir * influence * (10.0 + uGestureEnergy * 7.0);
+          pos.xy += swirl * influence * sin(uTime * 2.8 + aSeed * 11.0) * (8.0 + uGestureEnergy * 6.0);
+          pos.z += influence * (3.0 + sin(uTime * 1.6 + aSeed * 9.0) * 1.5);
+          gestureInfluence += influence;
+        }
+      }
+
+      if (uMode == 2) {
+        vec2 outward = normalize(pos.xy + vec2(0.001));
+        float blast = ease(uPulse) * (34.0 + aSeed * 24.0);
+        pos.xy += outward * blast;
+        pos.z += sin(aSeed * 40.0 + uTime * 2.0) * blast * 0.05;
+      }
+
+      if (uMode == 3) {
+        float collapse = 0.82 + 0.18 * sin(uTime * 2.2 + aSeed * 8.0);
+        float r = mix(length(pos.xy), 3.0 + aSeed * 4.0, collapse);
+        float a = atan(pos.y / 0.33, pos.x) + uTime * (3.0 + aSeed * 3.5);
+        pos = vec3(cos(a) * r, sin(a) * r * 0.33, mix(pos.z, 8.0, 0.76));
+      }
+
+      vec3 target = pos;
+      if (uMode == 4) target = aHeart;
+      if (uMode == 5) {
+        target = aStar;
+        target.xy = rot(uTime * 0.18) * target.xy;
+      }
+      if (uMode == 6) target = aText;
+
+      if (uMode == 4 || uMode == 5 || uMode == 6) {
+        float local = ease((uShapeBlend - aSeed * 0.18) / 0.88);
+        float textMode = uMode == 6 ? 1.0 : 0.0;
+        vec3 drift = vec3(
+          sin(uTime * 0.7 + aSeed * 50.0) * mix(0.22, 0.075, textMode),
+          cos(uTime * 0.58 + aSeed * 33.0) * mix(0.16, 0.05, textMode),
+          sin(uTime * 0.8 + aSeed * 19.0) * mix(0.34, 0.12, textMode)
+        );
+        pos = mix(pos, target + drift + vec3(0.0, 0.0, uTrail * mix(1.2, 0.55, textMode)), local);
+      }
+
+      float core = 1.0 - smoothstep(0.0, 82.0, length(pos.xy));
+      vCore = core;
+      vSeed = aSeed;
+      vEnergy = clamp(gestureInfluence + uPulse + uShapeBlend * 0.72, 0.0, 1.35);
+      vAlpha = (0.24 + core * 0.42 + gestureInfluence * 0.34 + uPulse * 0.18) * (1.0 - uTrail * 0.54);
+
+      vec4 mv = modelViewMatrix * vec4(pos, 1.0);
+      float perspective = 300.0 / -mv.z;
+      vDepthFade = clamp(1.18 - length(pos.xy) / 145.0 + pos.z * 0.002, 0.28, 1.0);
+      float textScale = uMode == 6 ? 0.62 : 1.0;
+      gl_PointSize = aSize * perspective * (0.82 + vEnergy * 0.22 + uTrail * 0.12) * textScale;
+      gl_Position = projectionMatrix * mv;
+    }
+  `;
+
+  const fragmentShader = `
+    uniform vec3 uColorA;
+    uniform vec3 uColorB;
+    uniform float uTrail;
+    uniform int uMode;
+    varying float vAlpha;
+      varying float vCore;
+      varying float vSeed;
+      varying float vEnergy;
+      varying float vDepthFade;
+
+    void main() {
+      float d = length(gl_PointCoord - 0.5) * 2.0;
+      float core = pow(max(0.0, 1.0 - d), 2.45);
+      float halo = pow(1.0 - smoothstep(0.18, 1.0, d), 1.7);
+      float sparkle = 0.84 + 0.16 * sin(vSeed * 91.0);
+      vec3 softWhite = vec3(0.72, 0.78, 0.86);
+      vec3 col = mix(uColorB, uColorA, clamp(vCore * 0.82 + core * 0.32, 0.0, 1.0));
+      col += softWhite * core * vEnergy * 0.085;
+      col += uColorA * halo * 0.07;
+      float textMode = uMode == 6 ? 1.0 : 0.0;
+      float alpha = (core * mix(0.82, 0.68, textMode) + halo * mix(0.11, 0.045, textMode)) * vAlpha * sparkle * vDepthFade * (1.0 - uTrail * mix(0.46, 0.68, textMode));
+      gl_FragColor = vec4(col, alpha);
+    }
+  `;
+
+  const mainMat = new THREE.ShaderMaterial({
+    uniforms,
+    vertexShader,
+    fragmentShader,
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const trailMat = mainMat.clone();
+  trailMat.uniforms = THREE.UniformsUtils.clone(uniforms);
+  trailMat.uniforms.uTrail.value = 1.0;
+
+  const main = new THREE.Points(geo, mainMat);
+  const trails = new THREE.Points(geo, trailMat);
+  main.renderOrder = 8;
+  trails.renderOrder = 7;
+  return { main, trails, materials: [mainMat, trailMat] };
+}
+
+const gestureParticles = createGestureParticles();
+scene.add(gestureParticles.trails, gestureParticles.main);
+
+updateResponsiveTextTargets = () => {
+  const nextText = sampleTextTargets("利佳同学天天开心", PARTICLE_COUNT);
+  const textAttr = gestureParticles.main.geometry.getAttribute("aText");
+  textAttr.array.set(nextText);
+  textAttr.needsUpdate = true;
+};
+
+function createGlowSprite(radius, color, opacity) {
+  const geo = new THREE.PlaneGeometry(radius * 2, radius * 2);
+  const mat = new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: new THREE.Color(color) },
+      uOpacity: { value: opacity },
+      uTime: { value: 0 },
+      uPulse: { value: 0 },
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uColor;
+      uniform float uOpacity;
+      uniform float uTime;
+      uniform float uPulse;
+      varying vec2 vUv;
+      void main() {
+        vec2 c = vUv - 0.5;
+        float r = length(c) * 2.0;
+        float ring = exp(-pow(r - 0.62 - uPulse * 0.04, 2.0) * 18.0);
+        float inner = exp(-r * r * 3.0) * 0.3;
+        float a = (ring + inner) * uOpacity * (0.86 + 0.14 * sin(uTime * 0.7));
+        a += uPulse * exp(-pow(r - 0.34, 2.0) * 60.0) * 0.12;
+        gl_FragColor = vec4(uColor, a);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    side: THREE.DoubleSide,
+  });
+  return { mesh: new THREE.Mesh(geo, mat), mat };
+}
+
+const glow1 = createGlowSprite(55, 0x0d3f9a, 0.30);
+const glow2 = createGlowSprite(84, 0x06206b, 0.18);
+const glow3 = createGlowSprite(118, 0x03143e, 0.11);
+const glow4 = createGlowSprite(40, 0x6f9fd8, 0.20);
+scene.add(glow1.mesh, glow2.mesh, glow3.mesh, glow4.mesh);
+
+const corePulse = createGlowSprite(30, 0x6f9ed8, 0.26);
+corePulse.mesh.position.z = 16;
+corePulse.mesh.renderOrder = 6;
+scene.add(corePulse.mesh);
+
+const lensGeo = new THREE.TorusGeometry(22, 1.1, 32, 180);
+const lensMat = new THREE.ShaderMaterial({
+  uniforms: {
+    uTime: { value: 0 },
+    uPulse: { value: 0 },
+  },
+  vertexShader: `
+    varying vec2 vUv;
+    uniform float uTime;
+    uniform float uPulse;
+    void main() {
+      vUv = uv;
+      vec3 p = position;
+      p += normal * sin(uv.x * 30.0 + uTime * 2.0) * (0.24 + uPulse * 0.5);
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+    }
+  `,
+  fragmentShader: `
+    uniform float uTime;
+    uniform float uPulse;
+    varying vec2 vUv;
+    void main() {
+      float a = 0.10 + 0.07 * sin(vUv.x * 20.0 - uTime * 3.0) + uPulse * 0.13;
+      gl_FragColor = vec4(0.20, 0.46, 0.78, a);
+    }
+  `,
+  transparent: true,
+  depthWrite: false,
+  blending: THREE.AdditiveBlending,
+  side: THREE.DoubleSide,
+});
+const lensRing = new THREE.Mesh(lensGeo, lensMat);
+lensRing.rotation.x = Math.PI * 0.15;
+scene.add(lensRing);
+
+const lensMat2 = lensMat.clone();
+lensMat2.uniforms.uTime = { value: 0 };
+lensMat2.uniforms.uPulse = { value: 0 };
+const lensRing2 = new THREE.Mesh(lensGeo, lensMat2);
+lensRing2.scale.set(1.38, 1.38, 1.38);
+lensRing2.rotation.x = -Math.PI * 0.1;
+lensRing2.rotation.z = Math.PI * 0.05;
+scene.add(lensRing2);
+
+const diskGlowMat = new THREE.ShaderMaterial({
+  uniforms: { uTime: { value: 0 }, uPulse: { value: 0 } },
+  vertexShader: `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: `
+    uniform float uTime;
+    uniform float uPulse;
+    varying vec2 vUv;
+    void main() {
+      vec2 c = vUv - 0.5;
+      float r = length(c * vec2(1.0, 3.2));
+      float glow = exp(-r * r * 12.0) * (0.13 + uPulse * 0.06);
+      float stripe = 0.5 + 0.5 * sin((atan(c.y, c.x) + uTime * 0.4) * 3.0);
+      vec3 col = mix(vec3(0.0, 0.08, 0.28), vec3(0.12, 0.34, 0.58), stripe);
+      gl_FragColor = vec4(col, glow);
+    }
+  `,
+  transparent: true,
+  depthWrite: false,
+  blending: THREE.AdditiveBlending,
+  side: THREE.DoubleSide,
+});
+const diskGlow = new THREE.Mesh(new THREE.PlaneGeometry(280, 100), diskGlowMat);
+diskGlow.rotation.x = Math.PI * 0.05;
+scene.add(diskGlow);
+
+const timeUniforms = [
+  stars1.mat.uniforms.uTime,
+  stars2.mat.uniforms.uTime,
+  bhMat.uniforms.uTime,
+  ring1.mat.uniforms.uTime,
+  ring2.mat.uniforms.uTime,
+  ring3.mat.uniforms.uTime,
+  glow1.mat.uniforms.uTime,
+  glow2.mat.uniforms.uTime,
+  glow3.mat.uniforms.uTime,
+  glow4.mat.uniforms.uTime,
+  corePulse.mat.uniforms.uTime,
+  lensMat.uniforms.uTime,
+  lensMat2.uniforms.uTime,
+  diskGlowMat.uniforms.uTime,
+];
+
+const video = document.getElementById("camera");
+const gate = document.getElementById("gate");
+const startBtn = document.getElementById("startBtn");
+const statusEl = document.getElementById("status");
+
+const handState = {
+  targetMode: MODES.IDLE,
+  mode: MODES.IDLE,
+  shapeBlend: 0,
+  pulse: 0,
+  energy: 0,
+  palmStart: 0,
+  lastSeen: 0,
+  attractors: Array.from({ length: MAX_ATTRACTORS }, () => new THREE.Vector3()),
+  smoothAttractors: Array.from({ length: MAX_ATTRACTORS }, () => new THREE.Vector3()),
+  attractorCount: 0,
+  colorA: palette.idleA.clone(),
+  colorB: palette.idleB.clone(),
+};
+
+function landmarkToWorld(lm) {
+  return new THREE.Vector3((0.5 - lm.x) * 132, (0.5 - lm.y) * 78, 20);
+}
+
+function isFingerExtended(lm, tip, pip) {
+  return lm[tip].y < lm[pip].y - 0.018;
+}
+
+function recognizeHand(landmarks) {
+  const tips = [4, 8, 12, 16, 20].map(i => landmarks[i]);
+  const palm = landmarks[0];
+  const index = isFingerExtended(landmarks, 8, 6);
+  const middle = isFingerExtended(landmarks, 12, 10);
+  const ring = isFingerExtended(landmarks, 16, 14);
+  const pinky = isFingerExtended(landmarks, 20, 18);
+  const thumbOpen = dist2(landmarks[4], landmarks[17]) > dist2(landmarks[3], landmarks[17]) * 1.12;
+  const extended = [thumbOpen, index, middle, ring, pinky].filter(Boolean).length;
+  const tipsNearPalm = tips.reduce((sum, p) => sum + dist2(p, palm), 0) / tips.length;
+  const ok = dist2(landmarks[4], landmarks[8]) < 0.055 && middle && ring && pinky;
+  const fist = extended <= 1 && tipsNearPalm < 0.25;
+  const single = index && !middle && !ring && !pinky;
+  const two = index && middle && !ring && !pinky;
+  const openPalm = extended >= 4;
+  return { ok, fist, single, two, openPalm, extended };
+}
+
+function onHandsResults(results) {
+  const now = performance.now();
+  handState.lastSeen = now;
+  handState.attractorCount = 0;
+  let bestMode = MODES.IDLE;
+  let openPalmSeen = false;
+  let energy = 0;
+
+  if (results.multiHandLandmarks && results.multiHandLandmarks.length) {
+    for (const landmarks of results.multiHandLandmarks) {
+      const gesture = recognizeHand(landmarks);
+      const tips = [8, 12, 16, 20, 4];
+      for (const id of tips) {
+        if (handState.attractorCount < MAX_ATTRACTORS) {
+          handState.attractors[handState.attractorCount].copy(landmarkToWorld(landmarks[id]));
+          handState.attractorCount++;
+        }
+      }
+      energy = Math.max(energy, gesture.extended / 5);
+      if (gesture.ok) bestMode = MODES.TEXT;
+      else if (gesture.fist && bestMode !== MODES.TEXT) bestMode = MODES.FIST;
+      else if (gesture.two && bestMode < MODES.HEART) bestMode = MODES.HEART;
+      else if (gesture.single && bestMode < MODES.FINGER) bestMode = MODES.FINGER;
+      else if (gesture.openPalm && bestMode < MODES.PALM) {
+        bestMode = MODES.PALM;
+        openPalmSeen = true;
+      }
+    }
+  }
+
+  if (openPalmSeen) {
+    if (!handState.palmStart) handState.palmStart = now;
+    if (now - handState.palmStart > 3000) bestMode = MODES.STAR;
+  } else {
+    handState.palmStart = 0;
+  }
+
+  handState.targetMode = bestMode;
+  handState.energy = energy;
+  statusEl.textContent = modeNames[bestMode];
+}
+
+async function initCamera() {
+  if (!window.Hands || !window.Camera) {
+    statusEl.textContent = "mediapipe failed";
+    return;
+  }
+
+  const hands = new Hands({
+    locateFile: file => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`,
+  });
+
+  hands.setOptions({
+    maxNumHands: 2,
+    modelComplexity: 1,
+    minDetectionConfidence: 0.65,
+    minTrackingConfidence: 0.65,
+  });
+  hands.onResults(onHandsResults);
+
+  const cam = new Camera(video, {
+    onFrame: async () => {
+      await hands.send({ image: video });
+    },
+    width: 640,
+    height: 480,
+  });
+  await cam.start();
+  gate.classList.add("hidden");
+  statusEl.textContent = "camera tracking";
+}
+
+startBtn.addEventListener("click", () => {
+  startBtn.disabled = true;
+  startBtn.textContent = "启动中";
+  initCamera().catch(err => {
+    console.error(err);
+    statusEl.textContent = "camera denied";
+    startBtn.disabled = false;
+    startBtn.textContent = "重新启动";
+  });
+});
+
+function pickModeColor(mode) {
+  if (mode === MODES.PALM) return [palette.palmA, palette.palmB];
+  if (mode === MODES.HEART) return [palette.heartA, palette.heartB];
+  if (mode === MODES.STAR) return [palette.starA, palette.starB];
+  if (mode === MODES.TEXT) return [palette.textA, palette.textB];
+  return [palette.idleA, palette.idleB];
+}
+
+function updateGestureUniforms(elapsed) {
+  if (performance.now() - handState.lastSeen > 900) {
+    handState.targetMode = MODES.IDLE;
+    handState.attractorCount = 0;
+    handState.energy = 0;
+    statusEl.textContent = "awaiting gesture";
+  }
+
+  handState.mode = handState.targetMode;
+  const shapeModes = handState.mode === MODES.HEART || handState.mode === MODES.STAR || handState.mode === MODES.TEXT;
+  handState.shapeBlend = smooth(handState.shapeBlend, shapeModes ? 1 : 0, 0.045);
+  const pulseTarget = handState.mode === MODES.PALM ? 0.72 : (handState.mode === MODES.FIST ? 0.56 : (shapeModes ? 0.32 : handState.energy * 0.22));
+  handState.pulse = smooth(handState.pulse, pulseTarget, 0.08);
+
+  for (let i = 0; i < MAX_ATTRACTORS; i++) {
+    handState.smoothAttractors[i].lerp(handState.attractors[i], 0.2);
+  }
+
+  const [ca, cb] = pickModeColor(handState.mode);
+  handState.colorA.lerp(ca, 0.06);
+  handState.colorB.lerp(cb, 0.06);
+
+  for (const mat of gestureParticles.materials) {
+    mat.uniforms.uTime.value = elapsed;
+    mat.uniforms.uMode.value = handState.mode;
+    mat.uniforms.uShapeBlend.value = handState.shapeBlend;
+    mat.uniforms.uPulse.value = handState.pulse;
+    mat.uniforms.uGestureEnergy.value = handState.energy;
+    mat.uniforms.uAttractorCount.value = handState.attractorCount;
+    mat.uniforms.uColorA.value.copy(handState.colorA);
+    mat.uniforms.uColorB.value.copy(handState.colorB);
+    for (let i = 0; i < MAX_ATTRACTORS; i++) {
+      mat.uniforms.uAttractors.value[i].copy(handState.smoothAttractors[i]);
+    }
+  }
+
+  const p = handState.pulse;
+  bhMat.uniforms.uPulse.value = p * 0.42;
+  ring1.mat.uniforms.uPulse.value = p * 0.24;
+  ring2.mat.uniforms.uPulse.value = p * 0.18;
+  ring3.mat.uniforms.uPulse.value = p * 0.12;
+  lensMat.uniforms.uPulse.value = p * 0.22;
+  lensMat2.uniforms.uPulse.value = p * 0.16;
+  diskGlowMat.uniforms.uPulse.value = p * 0.18;
+  corePulse.mat.uniforms.uPulse.value = p * 0.46;
+  glow1.mat.uniforms.uPulse.value = p * 0.3;
+  glow2.mat.uniforms.uPulse.value = p * 0.22;
+  glow3.mat.uniforms.uPulse.value = p * 0.14;
+  glow4.mat.uniforms.uPulse.value = p * 0.26;
+}
+
+const clock = new THREE.Clock();
+let camZ = 152;
+const CAM_TARGET_Z = 104;
+
+function animate() {
+  requestAnimationFrame(animate);
+  const elapsed = clock.getElapsedTime();
+  for (const u of timeUniforms) u.value = elapsed;
+  updateGestureUniforms(elapsed);
+
+  if (camZ > CAM_TARGET_Z) {
+    camZ -= 0.006 * (camZ - CAM_TARGET_Z + 1);
+  }
+  const driftX = Math.sin(elapsed * 0.12) * 5;
+  const driftY = Math.cos(elapsed * 0.1) * 3;
+  camera.position.x = driftX;
+  camera.position.y = 28 + driftY;
+  camera.position.z = camZ;
+  camera.lookAt(driftX * 0.15, -1, 0);
+
+  blackHole.rotation.z = elapsed * 0.03;
+  lensRing.rotation.z = elapsed * 0.05;
+  lensRing2.rotation.z = -elapsed * 0.04;
+  stars1.mesh.rotation.y = elapsed * 0.003;
+  stars2.mesh.rotation.y = elapsed * 0.005;
+
+  renderer.render(scene, camera);
+}
+
+animate();
+</script>
+</body>
+</html>
